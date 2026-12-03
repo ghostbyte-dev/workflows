@@ -1,0 +1,66 @@
+name: Deploy Next.js app
+
+on:
+  workflow_call:
+    inputs:
+      app_name:
+        type: string
+        required: true
+      public_env:
+        type: string
+        default: ""
+    secrets:
+      SSH_PRIVATE_KEY:
+        required: true
+      SSH_HOST:
+        required: true
+      SSH_KNOWN_HOSTS:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write public env
+        env:
+          PUBLIC_ENV: ${{ inputs.public_env }}
+        run: printf '%s\n' "$PUBLIC_ENV" > .env.production
+
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy
+        env:
+          APP: ${{ inputs.app_name }}
+          HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          scp docker-compose.yml deploy@$HOST:/srv/$APP/docker-compose.yml
+          ssh deploy@$HOST "cd /srv/$APP \
+            && sed -i '/^IMAGE=/d' .env && echo 'IMAGE=${IMAGE}' >> .env \
+            && docker compose pull && docker compose up -d \
+            && docker image prune -f"
